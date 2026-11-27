@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1a0a1e">
+<title>КВАРТАЛ: VICE</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#1a0a1e; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
+  canvas { display:block; touch-action:none; }
+  #rotate {
+    position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+    background:#1a0a1e; color:#ff6ec7; font-size:16px; text-align:center; padding:24px; z-index:999;
+  }
+  @media (orientation: portrait) { #rotate { display:flex; } }
+  #rotate svg { width:64px; height:64px; margin-bottom:16px; }
+</style>
+</head>
+<body>
+<div id="rotate">
+  <div>
+    <svg viewBox="0 0 24 24" fill="none" stroke="#ff6ec7" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8"/></svg>
+    <div>Поверни телефон горизонтально</div>
+  </div>
+</div>
+<canvas id="game"></canvas>
+
+<script>
+"use strict";
+
+// ============ КАНВАС ============
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 100));
+resize();
+
+// ============ ПАЛИТРА — GTA 6 VICE ============
+const C = {
+  bg:            '#1a0a1e',
+  bgGradTop:     '#2d0f3a',
+  bgGradBottom:  '#4a1440',
+  asphalt:       '#221226',
+  roadLine:      '#ff6ec7',
+  roadLineDim:   'rgba(255,110,199,0.25)',
+  sidewalk:      '#2e1832',
+  building:      '#3a1f42',
+  buildingEdge:  '#ff6ec7',
+  player:        '#ff2e88',
+  playerGlow:    'rgba(255,46,136,0.35)',
+  car:           '#ff9ad5',
+  carDark:       '#5a2a55',
+  cop:           '#22d3ee',
+  copGlow:       'rgba(34,211,238,0.4)',
+  ped:           '#c77ab8',
+  pedPanic:      '#ffd166',
+  target:        '#ffd166',
+  targetGlow:    'rgba(255,209,102,0.3)',
+  hud:           'rgba(255,240,250,0.92)',
+  hudDim:        'rgba(255,200,240,0.45)',
+  bullet:        '#ffe066',
+  blood:         '#ff4d6d',
+  money:         '#7cff9e',
+  mission:       '#ff6ec7',
+  missionGlow:   'rgba(255,110,199,0.2)',
+  neonPink:      '#ff6ec7',
+  neonCyan:      '#22d3ee',
+  neonGold:      '#ffd166',
+  palmLeaf:      '#3a7a4a',
+  palmLeafDark:  '#2d5a3d',
+  palmTrunk:     '#d4a574',
+};
+
+// ============ МИР ============
+const BLOCK = 220, ROAD = 90, CELL = BLOCK + ROAD;
+const WORLD_COLS = 12, WORLD_ROWS = 12;
+const WORLD_W = WORLD_COLS * CELL + ROAD;
+const WORLD_H = WORLD_ROWS * CELL + ROAD;
+
+const buildings = [];
+(function generateCity() {
+  for (let r = 0; r < WORLD_ROWS; r++) {
+    for (let c = 0; c < WORLD_COLS; c++) {
+      const x = ROAD + c * CELL, y = ROAD + r * CELL;
+      const splitX = Math.random() > 0.5, splitY = Math.random() > 0.5;
+      const pad = 6;
+      if (splitX && splitY) {
+        const w1 = BLOCK * (0.4 + Math.random() * 0.2);
+        const h1 = BLOCK * (0.4 + Math.random() * 0.2);
+        buildings.push({x:x+pad,y:y+pad,w:w1-pad,h:h1-pad});
+        buildings.push({x:x+w1+pad,y:y+pad,w:BLOCK-w1-pad*2,h:h1-pad});
+        buildings.push({x:x+pad,y:y+h1+pad,w:w1-pad,h:BLOCK-h1-pad*2});
+        buildings.push({x:x+w1+pad,y:y+h1+pad,w:BLOCK-w1-pad*2,h:BLOCK-h1-pad*2});
+      } else {
+        buildings.push({x:x+pad,y:y+pad,w:BLOCK-pad*2,h:BLOCK-pad*2});
+      }
+    }
+  }
+})();
+
+// Пальмы
+const palms = [];
+(function generatePalms() {
+  for (let r = 0; r < WORLD_ROWS; r++) {
+    for (let c = 0; c < WORLD_COLS; c++) {
+      const bx = ROAD + c * CELL, by = ROAD + r * CELL;
+      // Пальмы по углам кварталов (на тротуаре)
+      if (Math.random() > 0.35) {
+        palms.push({ x: bx - 18, y: by - 18, r: 10, phase: Math.random()*Math.PI*2 });
+      }
+      if (Math.random() > 0.35) {
+        palms.push({ x: bx + BLOCK + 18, y: by - 18, r: 10, phase: Math.random()*Math.PI*2 });
+      }
+      if (Math.random() > 0.5) {
+        palms.push({ x: bx + BLOCK/2, y: by - 16, r: 9, phase: Math.random()*Math.PI*2 });
+      }
+    }
+  }
+})();
+
+function collidesWithBuilding(px, py, r) {
+  for (const b of buildings) {
+    const cx = Math.max(b.x, Math.min(px, b.x + b.w));
+    const cy = Math.max(b.y, Math.min(py, b.y + b.h));
+    const dx = px - cx, dy = py - cy;
+    if (dx * dx + dy * dy < r * r) return true;
+  }
+  return false;
+}
+function collidesWithPalm(px, py, r) {
+  for (const p of palms) {
+    const dx = px - p.x, dy = py - p.y;
+    if (dx*dx + dy*dy < (r + p.r*0.6) * (r + p.r*0.6)) return true;
+  }
+  return false;
+}
+function collidesAny(px, py, r) {
+  return collidesWithBuilding(px, py, r) || collidesWithPalm(px, py, r);
+}
+
+function isOnRoad(x, y) {
+  const cx = (x - ROAD/2) % CELL;
+  const cy = (y - ROAD/2) % CELL;
+  return cx < ROAD || cx > CELL - ROAD || cy < ROAD || cy > CELL - ROAD;
+}
+
+function randomRoadPoint() {
+  for (let i = 0; i < 100; i++) {
+    const x = ROAD/2 + Math.floor(Math.random() * (WORLD_COLS + 1)) * CELL;
+    const y = ROAD/2 + Math.floor(Math.random() * (WORLD_ROWS + 1)) * CELL;
+    if (x > 100 && x < WORLD_W - 100 && y > 100 && y < WORLD_H - 100) return {x, y};
+  }
+  return {x: WORLD_W/2, y: WORLD_H/2};
+}
+
+// ============ ИГРОК ============
+const player = {
+  x: ROAD + CELL * 2 + BLOCK/2, y: ROAD + CELL * 2 + BLOCK/2,
+  angle:0, radius:12, speed:220, inCar:false,
+  hp:100, maxHp:100, armor:0, money:0,
+};
+
+// ============ МАШИНЫ ============
+class Car {
+  constructor(x, y, opts={}) {
+    this.x = x; this.y = y;
+    this.angle = opts.angle ?? Math.random() * Math.PI * 2;
+    this.speed = 0;
+    this.maxSpeed = opts.maxSpeed ?? 480;
+    this.accel = opts.accel ?? 700;
+    this.friction = 300;
+    this.turnSpeed = 2.6;
+    this.w = opts.w ?? 52; this.h = opts.h ?? 28;
+    this.radius = Math.max(this.w, this.h) / 2;
+    this.color = opts.color ?? C.carDark;
+    this.isCop = opts.isCop ?? false;
+    this.isPlayer = false;
+    this.hp = 100;
+  }
+}
+
+const cars = [];
+const playerCar = new Car(player.x + 60, player.y, {color: C.car, maxSpeed: 520});
+cars.push(playerCar);
+for (let i = 0; i < 14; i++) {
+  const p = randomRoadPoint();
+  const car = new Car(p.x, p.y, {
+    color: ['#8a4a7a','#6a3a6a','#7a5a8a','#9a4a7a','#5a3a6a'][Math.floor(Math.random()*5)],
+    maxSpeed: 280 + Math.random() * 120,
+  });
+  cars.push(car);
+}
+const copCars = [];
+
+// ============ ПЕШЕХОДЫ ============
+const peds = [];
+function spawnPed() {
+  for (let i = 0; i < 50; i++) {
+    const x = ROAD + Math.random() * (WORLD_W - ROAD*2);
+    const y = ROAD + Math.random() * (WORLD_H - ROAD*2);
+    if (collidesAny(x, y, 10)) continue;
+    peds.push({
+      x, y, vx:0, vy:0, radius:8,
+      angle: Math.random()*Math.PI*2,
+      speed: 60 + Math.random()*40,
+      hp: 30, alive:true, panic:0, wanderTimer: 0,
+    });
+    return;
+  }
+}
+for (let i = 0; i < 40; i++) spawnPed();
+
+// ============ ПУЛИ / ЧАСТИЦЫ ============
+const bullets = [];
+const particles = [];
+
+// ============ ПИКАПЫ ============
+const pickups = [];
+function spawnPickup(type) {
+  for (let i = 0; i < 30; i++) {
+    const x = ROAD + Math.random() * (WORLD_W - ROAD*2);
+    const y = ROAD + Math.random() * (WORLD_H - ROAD*2);
+    if (collidesAny(x, y, 15)) continue;
+    pickups.push({type, x, y, r: 12, bob: Math.random()*Math.PI*2});
+    return;
+  }
+}
+for (let i = 0; i < 6; i++) spawnPickup('health');
+for (let i = 0; i < 4; i++) spawnPickup('armor');
+for (let i = 0; i < 10; i++) spawnPickup('money');
+
+// ============ WANTED ============
+let wantedLevel = 0;
+let wantedDecay = 0;
+function addWanted(n) { wantedLevel = Math.min(5, wantedLevel + n); wantedDecay = 15; }
+
+// ============ ОРУЖИЕ ============
+const weapons = {
+  pistol: { name:'ПИСТОЛЕТ', dmg:34, rate:0.35, speed:900, spread:0.05, color:C.bullet },
+};
+let currentWeapon = 'pistol';
+let fireCooldown = 0;
+let aimAngle = 0;
+
+// ============ МИССИИ ============
+const missions = [
+  { id:0, title:'Первый заказ', desc:'Отвези посылку в порт', x: WORLD_W - 300, y: WORLD_H - 300, r:50, reward:500, done:false },
+  { id:1, title:'Тихий порт', desc:'Найди Лину у складов', x: WORLD_W - 400, y: WORLD_H - 500, r:50, reward:800, done:false },
+  { id:2, title:'Свадьба', desc:'Прикрой побег Лины', x: WORLD_W - 600, y: WORLD_H - 400, r:50, reward:1200, done:false },
+];
+let activeMission = 0;
+
+// ============ ДИАЛОГ ============
+const dialogueQueue = [
+  { speaker:'ЛИНА', text:'Макс, ты вернулся. Я знала, что ты приедешь.' },
+  { speaker:'МАКС', text:'Ты влезла в дела «Вершины». Это плохо кончится.' },
+  { speaker:'ЛИНА', text:'У меня их данные. Найди меня у порта. Не доверяй никому.' },
+];
+let dialogueActive = true;
+let dialogueIndex = 0;
+let dialogueTyping = 0;
+
+// ============ КАМЕРА ============
+const camera = { x: player.x, y: player.y, zoom: 1 };
+const CAM_ZOOM_WALK = 1.15, CAM_ZOOM_CAR = 0.95;
+
+// ============ ВВОД ============
+const input = {
+  // стик движения (левая треть)
+  moveActive:false, moveId:null, moveOrigin:{x:0,y:0}, moveVec:{x:0,y:0},
+  // стик-прицел (центр/право, пешком)
+  aimActive:false, aimId:null, aimOrigin:{x:0,y:0}, aimVec:{x:0,y:0},
+  // кнопки
+  fire:false, fireId:null,
+  brake:false, brakeId:null,
+  exitPressed:false,
+};
+
+const MOVE_STICK_R = 70, MOVE_STICK_KNOB = 32;
+const AIM_STICK_R = 60, AIM_STICK_KNOB = 26;
+
+// Кнопки (вертикальный столбец справа)
+const BTN_R = 42;
+const buttons = {
+  fire:  { x:0, y:0, r:BTN_R, label:'FIRE', visible:false },
+  brake: { x:0, y:0, r:BTN_R, label:'STOP', visible:false },
+  exit:  { x:0, y:0, r:BTN_R, label:'СЕСТЬ', visible:true },
+};
+function layoutButtons() {
+  const right = W - 24 - BTN_R;
+  const safeBottom = 24 + BTN_R;
+  buttons.fire.x = right;
+  buttons.fire.y = H - safeBottom;
+  buttons.brake.x = right;
+  buttons.brake.y = H - safeBottom;
+  buttons.exit.x = right;
+  buttons.exit.y = H - safeBottom - BTN_R*2 - 20;
+}
+
+// Проверка попадания в кнопку
+function hitButton(x, y) {
+  if (buttons.fire.visible && dist(x,y,buttons.fire.x,buttons.fire.y) < buttons.fire.r + 12) return 'fire';
+  if (buttons.brake.visible && dist(x,y,buttons.brake.x,buttons.brake.y) < buttons.brake.r + 12) return 'brake';
+  if (buttons.exit.visible && dist(x,y,buttons.exit.x,buttons.exit.y) < buttons.exit.r + 12) return 'exit';
+  return null;
+}
+
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === 'e' || e.key === 'E') input.exitPressed = true;
+  if (e.key === ' ') input.fire = true;
+});
+window.addEventListener('keyup', e => {
+  keys[e.key.toLowerCase()] = false;
+  if (e.key === ' ') input.fire = false;
+});
+
+// Тач-обработка с чётким приоритетом
+function pointerDown(id, x, y) {
+  if (dialogueActive) { advanceDialogue(); return; }
+
+  // 1. Приоритет — кнопки
+  const btn = hitButton(x, y);
+  if (btn === 'fire')  { input.fire = true; input.fireId = id; return; }
+  if (btn === 'brake') { input.brake = true; input.brakeId = id; return; }
+  if (btn === 'exit')  { input.exitPressed = true; return; }
+
+  // 2. Зона движения — левая треть
+  if (x < W * 0.33 && !input.moveActive) {
+    input.moveActive = true; input.moveId = id;
+    input.moveOrigin = {x,y}; input.moveVec = {x:0,y:0};
+    return;
+  }
+
+  // 3. Зона прицела — центр/право, только пешком
+  if (!player.inCar && x >= W * 0.33 && !input.aimActive) {
+    input.aimActive = true; input.aimId = id;
+    input.aimOrigin = {x,y}; input.aimVec = {x:0,y:0};
+    return;
+  }
+}
+
+function pointerMove(id, x, y) {
+  if (input.moveActive && input.moveId === id) {
+    let dx = x - input.moveOrigin.x, dy = y - input.moveOrigin.y;
+    const d = Math.hypot(dx, dy);
+    if (d > MOVE_STICK_R) { dx = dx/d*MOVE_STICK_R; dy = dy/d*MOVE_STICK_R; }
+    input.moveVec = {x: dx/MOVE_STICK_R, y: dy/MOVE_STICK_R};
+  }
+  if (input.aimActive && input.aimId === id) {
+    let dx = x - input.aimOrigin.x, dy = y - input.aimOrigin.y;
+    const d = Math.hypot(dx, dy);
+    if (d > AIM_STICK_R) { dx = dx/d*AIM_STICK_R; dy = dy/d*AIM_STICK_R; }
+    input.aimVec = {x: dx/AIM_STICK_R, y: dy/AIM_STICK_R};
+    // Прицел обновляется в update
+  }
+}
+
+function pointerUp(id) {
+  if (input.moveId === id) { input.moveActive=false; input.moveId=null; input.moveVec={x:0,y:0}; }
+  if (input.aimId === id) { input.aimActive=false; input.aimId=null; /* aimAngle сохраняется */ }
+  if (input.fireId === id) { input.fire=false; input.fireId=null; }
+  if (input.brakeId === id) { input.brake=false; input.brakeId=null; }
+}
+
+canvas.addEventListener('touchstart', e => { e.preventDefault(); for (const t of e.changedTouches) pointerDown(t.identifier, t.clientX, t.clientY); }, {passive:false});
+canvas.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.changedTouches) pointerMove(t.identifier, t.clientX, t.clientY); }, {passive:false});
+canvas.addEventListener('touchend', e => { e.preventDefault(); for (const t of e.changedTouches) pointerUp(t.identifier); }, {passive:false});
+canvas.addEventListener('touchcancel', e => { for (const t of e.changedTouches) pointerUp(t.identifier); });
+
+// Мышь для ПК
+let mouseDown = false;
+canvas.addEventListener('mousedown', e => {
+  if (dialogueActive) { advanceDialogue(); return; }
+  mouseDown = true; pointerDown('m', e.clientX, e.clientY);
+});
+canvas.addEventListener('mousemove', e => {
+  if (mouseDown) pointerMove('m', e.clientX, e.clientY);
+});
+canvas.addEventListener('mouseup', e => { mouseDown = false; pointerUp('m'); });
+
+function dist(x1,y1,x2,y2){ return Math.hypot(x1-x2,y1-y2); }
+
+function advanceDialogue() {
+  if (dialogueTyping < dialogueQueue[dialogueIndex].text.length) {
+    dialogueTyping = dialogueQueue[dialogueIndex].text.length;
+  } else {
+    dialogueIndex++; dialogueTyping = 0;
+    if (dialogueIndex >= dialogueQueue.length) dialogueActive = false;
+  }
+}
+
+// ============ ЗВУК ============
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} }
+}
+canvas.addEventListener('touchstart', initAudio, {once:true});
+canvas.addEventListener('mousedown', initAudio, {once:true});
+
+function beep(freq, dur, type='square', vol=0.04) {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq; g.gain.value = vol;
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start();
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+  o.stop(audioCtx.currentTime + dur);
+}
+
+// ============ ЛОГИКА ============
+
+// Ссылка на текущую машину игрока
+let activeCar = playerCar;
+
+function updatePlayerOnFoot(dt) {
+  let ix=0, iy=0;
+  if (input.moveActive) { ix=input.moveVec.x; iy=input.moveVec.y; }
+  if (keys['a']||keys['arrowleft']) ix-=1;
+  if (keys['d']||keys['arrowright']) ix+=1;
+  if (keys['w']||keys['arrowup']) iy-=1;
+  if (keys['s']||keys['arrowdown']) iy+=1;
+
+  // Прицел: стик задаёт направление
+  if (input.aimActive) {
+    const ax = input.aimVec.x, ay = input.aimVec.y;
+    if (Math.hypot(ax, ay) > 0.15) aimAngle = Math.atan2(ay, ax);
+  } else if (ix || iy) {
+    // Если прицел не активен — не меняем aimAngle (сохраняем последний)
+    // Но поворачиваем тело по движению
+    player.angle = Math.atan2(iy, ix);
+  }
+
+  const len = Math.hypot(ix, iy);
+  if (len > 0.01) {
+    ix /= Math.max(len,1); iy /= Math.max(len,1);
+    const nx = player.x + ix * player.speed * dt;
+    const ny = player.y + iy * player.speed * dt;
+    if (!collidesAny(nx, player.y, player.radius)) player.x = nx;
+    if (!collidesAny(player.x, ny, player.radius)) player.y = ny;
+  }
+
+  // Стрельба (удержание)
+  fireCooldown -= dt;
+  if (input.fire && fireCooldown <= 0) {
+    const w = weapons[currentWeapon];
+    fireCooldown = w.rate;
+    const spread = (Math.random() - 0.5) * w.spread * 2;
+    const a = aimAngle + spread;
+    bullets.push({
+      x: player.x + Math.cos(a)*20, y: player.y + Math.sin(a)*20,
+      vx: Math.cos(a)*w.speed, vy: Math.sin(a)*w.speed,
+      dmg: w.dmg, life: 1.2, fromPlayer: true, color: w.color,
+    });
+    beep(800, 0.05, 'square', 0.03);
+    addWanted(0.3);
+  }
+}
+
+function updateCarPhysics(car, dt, isPlayerCar) {
+  if (isPlayerCar) {
+    let steer = 0;
+    if (input.moveActive) steer = input.moveVec.x;
+    if (keys['a']||keys['arrowleft']) steer -= 1;
+    if (keys['d']||keys['arrowright']) steer += 1;
+
+    // Авто-газ (вариант А)
+    let throttle = 1;
+    if (input.brake || keys['s']||keys['arrowdown']) throttle = -1;
+
+    const speedFactor = Math.min(Math.abs(car.speed)/car.maxSpeed, 1);
+    car.angle += steer * car.turnSpeed * dt * (0.3 + 0.7*speedFactor) * Math.sign(car.speed || 1);
+
+    if (throttle > 0) {
+      car.speed += car.accel * dt;
+      if (car.speed > car.maxSpeed) car.speed = car.maxSpeed;
+    } else if (throttle < 0) {
+      car.speed -= car.accel * 1.5 * dt;
+      if (car.speed < -car.maxSpeed * 0.4) car.speed = -car.maxSpeed * 0.4;
+    }
+  } else {
+    // AI трафик
+    const dx = car.aiTarget.x - car.x, dy = car.aiTarget.y - car.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 80) car.aiTarget = randomRoadPoint();
+    else {
+      const targetAngle = Math.atan2(dy, dx);
+      let diff = targetAngle - car.angle;
+      while (diff > Math.PI) diff -= Math.PI*2;
+      while (diff < -Math.PI) diff += Math.PI*2;
+      car.angle += Math.max(-1.5*dt, Math.min(1.5*dt, diff * 2 * dt));
+      car.speed += car.accel * 0.5 * dt;
+      if (car.speed > car.maxSpeed * 0.6) car.speed = car.maxSpeed * 0.6;
+    }
+    const fx = car.x + Math.cos(car.angle)*40, fy = car.y + Math.sin(car.angle)*40;
+    if (collidesAny(fx, fy, 20)) car.speed = Math.max(0, car.speed - 600*dt);
+  }
+
+  const nx = car.x + Math.cos(car.angle)*car.speed*dt;
+  const ny = car.y + Math.sin(car.angle)*car.speed*dt;
+  if (!collidesCarAt(car, nx, car.y)) car.x = nx; else car.speed *= 0.3;
+  if (!collidesCarAt(car, car.x, ny)) car.y = ny; else car.speed *= 0.3;
+
+  car.x = Math.max(20, Math.min(WORLD_W-20, car.x));
+  car.y = Math.max(20, Math.min(WORLD_H-20, car.y));
+
+  if (Math.abs(car.speed) > 100) {
+    for (const other of cars) {
+      if (other === car) continue;
+      const dd = dist(car.x, car.y, other.x, other.y);
+      if (dd < car.radius + other.radius) {
+        const ang = Math.atan2(other.y - car.y, other.x - car.x);
+        other.x += Math.cos(ang)*20; other.y += Math.sin(ang)*20;
+        car.speed *= 0.5;
+      }
+    }
+  }
+}
+
+function collidesCarAt(car, px, py) {
+  const r = car.radius * 0.7;
+  return collidesAny(px - r*0.7, py, 8) ||
+         collidesAny(px + r*0.7, py, 8) ||
+         collidesAny(px, py - r*0.5, 8) ||
+         collidesAny(px, py + r*0.5, 8);
+}
+
+function handleExitButton() {
+  if (input.exitPressed) {
+    input.exitPressed = false;
+    if (player.inCar) {
+      player.inCar = false;
+      activeCar.isPlayer = false;
+      const side = activeCar.angle + Math.PI/2;
+      let nx = activeCar.x + Math.cos(side)*45;
+      let ny = activeCar.y + Math.sin(side)*45;
+      if (collidesAny(nx, ny, player.radius)) {
+        nx = activeCar.x - Math.cos(side)*45;
+        ny = activeCar.y - Math.sin(side)*45;
+      }
+      player.x = nx; player.y = ny;
+      activeCar.speed = 0;
+    } else {
+      let nearest = null, nd = 90;
+      for (const car of cars) {
+        const d = dist(player.x, player.y, car.x, car.y);
+        if (d < nd) { nd = d; nearest = car; }
+      }
+      if (nearest) {
+        player.inCar = true;
+        nearest.isPlayer = true;
+        activeCar = nearest;
+        player.x = nearest.x; player.y = nearest.y;
+      }
+    }
+  }
+}
+
+function updatePeds(dt) {
+  for (const p of peds) {
+    if (!p.alive) continue;
+    p.wanderTimer -= dt;
+    if (p.panic > 0) {
+      p.panic -= dt;
+      const dx = p.x - player.x, dy = p.y - player.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 0.1) { p.vx = dx/d*p.speed*1.5; p.vy = dy/d*p.speed*1.5; }
+    } else {
+      if (p.wanderTimer <= 0) { p.wanderTimer = 2+Math.random()*3; p.angle = Math.random()*Math.PI*2; }
+      p.vx = Math.cos(p.angle)*p.speed*0.5;
+      p.vy = Math.sin(p.angle)*p.speed*0.5;
+    }
+    const nx = p.x + p.vx*dt, ny = p.y + p.vy*dt;
+    if (!collidesAny(nx, p.y, p.radius)) p.x = nx; else p.angle += Math.PI;
+    if (!collidesAny(p.x, ny, p.radius)) p.y = ny; else p.angle += Math.PI;
+    p.x = Math.max(20, Math.min(WORLD_W-20, p.x));
+    p.y = Math.max(20, Math.min(WORLD_H-20, p.y));
+
+    for (const car of cars) {
+      if (Math.abs(car.speed) < 80) continue;
+      if (dist(p.x, p.y, car.x, car.y) < car.radius + p.radius) {
+        p.alive = false;
+        addWanted(1);
+        beep(200, 0.15, 'sawtooth', 0.04);
+        for (let i = 0; i < 8; i++) {
+          particles.push({x:p.x, y:p.y, vx:(Math.random()-0.5)*200, vy:(Math.random()-0.5)*200, life:0.6, maxLife:0.6, color:C.blood, r:3});
+        }
+        setTimeout(() => spawnPed(), 5000);
+      }
+    }
+  }
+}
+
+function updateBullets(dt) {
+  for (let i = bullets.length-1; i >= 0; i--) {
+    const b = bullets[i];
+    b.x += b.vx*dt; b.y += b.vy*dt;
+    b.life -= dt;
+    if (b.life <= 0 || collidesAny(b.x, b.y, 2)) { bullets.splice(i,1); continue; }
+
+    if (b.fromPlayer) {
+      let hit = false;
+      for (const p of peds) {
+        if (!p.alive) continue;
+        if (dist(b.x, b.y, p.x, p.y) < p.radius + 4) {
+          p.hp -= b.dmg;
+          if (p.hp <= 0) { p.alive = false; addWanted(1.5); beep(150, 0.1, 'sawtooth', 0.03); }
+          hit = true; break;
+        }
+      }
+      if (!hit) for (const car of cars) {
+        if (car.isPlayer) continue;
+        if (dist(b.x, b.y, car.x, car.y) < car.radius) {
+          car.hp -= b.dmg;
+          if (car.hp <= 0) explodeCar(car);
+          hit = true; break;
+        }
+      }
+      if (!hit) for (const cop of copCars) {
+        if (dist(b.x, b.y, cop.x, cop.y) < cop.radius) {
+          cop.hp -= b.dmg;
+          if (cop.hp <= 0) explodeCar(cop);
+          hit = true; break;
+        }
+      }
+      if (hit) bullets.splice(i,1);
+    } else {
+      const target = player.inCar ? activeCar : player;
+      const r = player.inCar ? activeCar.radius : player.radius;
+      if (dist(b.x, b.y, target.x, target.y) < r + 4) { damagePlayer(b.dmg); bullets.splice(i,1); }
+    }
+  }
+}
+
+function explodeCar(car) {
+  beep(80, 0.4, 'sawtooth', 0.08);
+  for (let i = 0; i < 20; i++) {
+    particles.push({x:car.x, y:car.y, vx:(Math.random()-0.5)*400, vy:(Math.random()-0.5)*400, life:0.8, maxLife:0.8, color: Math.random() > 0.5 ? C.target : C.blood, r:4});
+  }
+  if (car.isPlayer) { damagePlayer(50); car.speed = 0; car.hp = 100; return; }
+  const idx = cars.indexOf(car);
+  if (idx >= 0) cars.splice(idx, 1);
+  const copIdx = copCars.indexOf(car);
+  if (copIdx >= 0) copCars.splice(copIdx, 1);
+  addWanted(2);
+  setTimeout(() => {
+    const p = randomRoadPoint();
+    const nc = new Car(p.x, p.y, {color:['#8a4a7a','#6a3a6a','#7a5a8a'][Math.floor(Math.random()*3)], maxSpeed:280+Math.random()*120});
+    nc.aiTarget = randomRoadPoint();
+    cars.push(nc);
+  }, 3000);
+}
+
+function damagePlayer(amount) {
+  if (player.armor > 0) {
+    const a = Math.min(player.armor, amount); player.armor -= a; amount -= a;
+  }
+  player.hp -= amount;
+  beep(300, 0.1, 'square', 0.04);
+  if (player.hp <= 0) {
+    player.hp = player.maxHp; player.armor = 0; player.inCar = false;
+    const p = randomRoadPoint(); player.x = p.x; player.y = p.y;
+    wantedLevel = 0;
+    player.money = Math.max(0, player.money - 200);
+  }
+}
+
+function updatePolice(dt) {
+  const targetCops = Math.min(Math.floor(wantedLevel), 4);
+  while (copCars.length < targetCops) {
+    const p = randomRoadPoint();
+    if (dist(p.x, p.y, player.x, player.y) < 300) continue;
+    const cop = new Car(p.x, p.y, {isCop:true, color:C.cop, maxSpeed:600, accel:900});
+    cop.aiTarget = randomRoadPoint(); cop.hp = 120;
+    copCars.push(cop); cars.push(cop);
+  }
+  while (copCars.length > targetCops) {
+    const cop = copCars.pop();
+    const idx = cars.indexOf(cop); if (idx >= 0) cars.splice(idx, 1);
+  }
+
+  for (const cop of copCars) {
+    const target = player.inCar ? activeCar : player;
+    const dx = target.x - cop.x, dy = target.y - cop.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 60) {
+      const ta = Math.atan2(dy, dx);
+      let diff = ta - cop.angle;
+      while (diff > Math.PI) diff -= Math.PI*2;
+      while (diff < -Math.PI) diff += Math.PI*2;
+      cop.angle += Math.max(-2*dt, Math.min(2*dt, diff*3*dt));
+      cop.speed += cop.accel*dt;
+      if (cop.speed > cop.maxSpeed) cop.speed = cop.maxSpeed;
+    } else {
+      cop.speed *= 0.9;
+      if (player.inCar) {
+        const ang = Math.atan2(dy, dx);
+        activeCar.x += Math.cos(ang)*10; activeCar.y += Math.sin(ang)*10;
+        damagePlayer(5);
+      } else if (Math.random() < 0.02) {
+        const a = Math.atan2(dy, dx);
+        bullets.push({x:cop.x, y:cop.y, vx:Math.cos(a)*700, vy:Math.sin(a)*700, dmg:10, life:1.5, fromPlayer:false, color:'#60a5fa'});
+      }
+    }
+    const nx = cop.x + Math.cos(cop.angle)*cop.speed*dt;
+    const ny = cop.y + Math.sin(cop.angle)*cop.speed*dt;
+    if (!collidesCarAt(cop, nx, cop.y)) cop.x = nx; else cop.speed *= 0.3;
+    if (!collidesCarAt(cop, cop.x, ny)) cop.y = ny; else cop.speed *= 0.3;
+  }
+
+  if (wantedLevel > 0) {
+    wantedDecay -= dt;
+    if (wantedDecay <= 0) { wantedLevel = Math.max(0, wantedLevel - 0.5); wantedDecay = 20; }
+  }
+}
+
+function updatePickups(dt) {
+  for (let i = pickups.length-1; i >= 0; i--) {
+    const p = pickups[i];
+    p.bob += dt*3;
+    const target = player.inCar ? activeCar : player;
+    if (dist(p.x, p.y, target.x, target.y) < (player.inCar ? 35 : 22)) {
+      if (p.type === 'health') { player.hp = Math.min(player.maxHp, player.hp+30); beep(600, 0.1, 'sine', 0.04); }
+      else if (p.type === 'armor') { player.armor = Math.min(100, player.armor+40); beep(500, 0.1, 'sine', 0.04); }
+      else if (p.type === 'money') { player.money += 50 + Math.floor(Math.random()*100); beep(900, 0.08, 'sine', 0.04); }
+      pickups.splice(i,1);
+      setTimeout(() => spawnPickup(p.type), 15000);
+    }
+  }
+}
+
+function updateMissions(dt) {
+  const target = player.inCar ? activeCar : player;
+  const m = missions[activeMission];
+  if (!m || m.done) return;
+  if (dist(target.x, target.y, m.x, m.y) < m.r) {
+    m.done = true; player.money += m.reward;
+    beep(1000, 0.2, 'sine', 0.06);
+    activeMission++;
+  }
+}
+
+function updateParticles(dt) {
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx*dt; p.y += p.vy*dt;
+    p.vx *= 0.95; p.vy *= 0.95;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i,1);
+  }
+}
+
+function updateCamera(dt) {
+  const target = player.inCar ? activeCar : player;
+  let leadX = 0, leadY = 0;
+  if (player.inCar) {
+    leadX = Math.cos(activeCar.angle)*activeCar.speed*0.25;
+    leadY = Math.sin(activeCar.angle)*activeCar.speed*0.25;
+  }
+  const k = 1 - Math.pow(0.001, dt);
+  camera.x += (target.x + leadX - camera.x) * k;
+  camera.y += (target.y + leadY - camera.y) * k;
+  const tz = player.inCar ? CAM_ZOOM_CAR : CAM_ZOOM_WALK;
+  camera.zoom += (tz - camera.zoom) * (1 - Math.pow(0.01, dt));
+}
+
+function update(dt) {
+  if (dialogueActive) {
+    dialogueTyping = Math.min(dialogueTyping + dt*40, dialogueQueue[dialogueIndex].text.length);
+    return;
+  }
+
+  handleExitButton();
+
+  // Кнопки видимости
+  buttons.fire.visible = !player.inCar;
+  buttons.brake.visible = player.inCar;
+  buttons.exit.visible = player.inCar || nearCar();
+
+  if (player.inCar) {
+    updateCarPhysics(activeCar, dt, true);
+    player.x = activeCar.x; player.y = activeCar.y;
+  } else {
+    updatePlayerOnFoot(dt);
+  }
+
+  for (const car of cars) {
+    if (car.isPlayer) continue;
+    if (copCars.includes(car)) continue;
+    updateCarPhysics(car, dt, false);
+  }
+
+  updatePolice(dt);
+  updatePeds(dt);
+  updateBullets(dt);
+  updateParticles(dt);
+  updatePickups(dt);
+  updateMissions(dt);
+  updateCamera(dt);
+
+  fireCooldown -= dt;
+}
+
+// ============ РЕНДЕР ============
+function render() {
+  // Фон — градиент заката
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, C.bgGradTop);
+  grad.addColorStop(0.5, C.bg);
+  grad.addColorStop(1, C.bgGradBottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  const z = camera.zoom;
+  ctx.save();
+  ctx.translate(W/2, H/2);
+  ctx.scale(z, z);
+  ctx.translate(-camera.x, -camera.y);
+
+  // Асфальт
+  ctx.fillStyle = C.asphalt;
+  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+  // Тротуары
+  ctx.fillStyle = C.sidewalk;
+  for (let r = 0; r < WORLD_ROWS; r++) {
+    for (let c = 0; c < WORLD_COLS; c++) {
+      const x = ROAD + c*CELL, y = ROAD + r*CELL;
+      roundRect(ctx, x-4, y-4, BLOCK+8, BLOCK+8, 10); ctx.fill();
+    }
+  }
+
+  // Разметка (розовая)
+  ctx.strokeStyle = C.roadLineDim;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([18,18]);
+  for (let c = 0; c <= WORLD_COLS; c++) {
+    const x = ROAD/2 + c*CELL;
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,WORLD_H); ctx.stroke();
+  }
+  for (let r = 0; r <= WORLD_ROWS; r++) {
+    const y = ROAD/2 + r*CELL;
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(WORLD_W,y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  const viewL = camera.x - W/2/z - 100, viewR = camera.x + W/2/z + 100;
+  const viewT = camera.y - H/2/z - 100, viewB = camera.y + H/2/z + 100;
+
+  // Здания
+  for (const b of buildings) {
+    if (b.x+b.w < viewL || b.x > viewR || b.y+b.h < viewT || b.y > viewB) continue;
+    ctx.fillStyle = 'rgba(20,0,25,0.5)';
+    roundRect(ctx, b.x+6, b.y+6, b.w, b.h, 8); ctx.fill();
+    ctx.fillStyle = C.building;
+    roundRect(ctx, b.x, b.y, b.w, b.h, 8); ctx.fill();
+    ctx.strokeStyle = C.buildingEdge; ctx.lineWidth = 1.2;
+    ctx.globalAlpha = 0.5;
+    roundRect(ctx, b.x, b.y, b.w, b.h, 8); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // Пальмы
+  const t = performance.now()/1000;
+  for (const p of palms) {
+    if (p.x < viewL || p.x > viewR || p.y < viewT || p.y > viewB) continue;
+    drawPalm(p.x, p.y, p.phase + t);
+  }
+
+  // Мишень миссии
+  const m = missions[activeMission];
+  if (m && !m.done) {
+    const pulse = 1 + Math.sin(performance.now()/300)*0.15;
+    ctx.fillStyle = C.missionGlow;
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.r*pulse*1.5, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = C.mission; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.r*pulse, 0, Math.PI*2); ctx.stroke();
+    ctx.fillStyle = C.mission;
+    ctx.beginPath(); ctx.arc(m.x, m.y, 8, 0, Math.PI*2); ctx.fill();
+  }
+
+  // Пикапы
+  for (const p of pickups) {
+    if (p.x < viewL || p.x > viewR || p.y < viewT || p.y > viewB) continue;
+    const off = Math.sin(p.bob)*3;
+    const col = p.type === 'health' ? '#ef4444' : p.type === 'armor' ? C.cop : C.money;
+    ctx.fillStyle = col; ctx.globalAlpha = 0.3;
+    ctx.beginPath(); ctx.arc(p.x, p.y+off, p.r*2, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.arc(p.x, p.y+off, p.r, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = C.bg; ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(p.type === 'health' ? '+' : p.type === 'armor' ? 'A' : '$', p.x, p.y+off);
+  }
+
+  // Пешеходы
+  for (const p of peds) {
+    if (!p.alive) continue;
+    if (p.x < viewL || p.x > viewR || p.y < viewT || p.y > viewB) continue;
+    ctx.fillStyle = p.panic > 0 ? C.pedPanic : C.ped;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI*2); ctx.fill();
+  }
+
+  // Машины
+  for (const car of cars) {
+    if (car.isPlayer) continue;
+    if (car.x < viewL || car.x > viewR || car.y < viewT || car.y > viewB) continue;
+    drawCarObj(car);
+  }
+
+  if (player.inCar) drawCarObj(activeCar, true);
+  else drawCarObj(activeCar);
+
+  if (!player.inCar) drawPlayer();
+
+  // Пули
+  for (const b of bullets) {
+    ctx.fillStyle = b.color;
+    ctx.beginPath(); ctx.arc(b.x, b.y, 3, 0, Math.PI*2); ctx.fill();
+  }
+
+  // Частицы
+  for (const p of particles) {
+    const a = p.life / p.maxLife;
+    ctx.globalAlpha = a; ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r*a, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+
+  // Виньетка
+  const vg = ctx.createRadialGradient(W/2, H/2, Math.min(W,H)*0.4, W/2, H/2, Math.max(W,H)*0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(20,0,25,0.6)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  drawHUD();
+  if (dialogueActive) drawDialogue();
+}
+
+function drawPalm(x, y, phase) {
+  const sway = Math.sin(phase * 1.5) * 0.08;
+  // Тень
+  ctx.fillStyle = 'rgba(20,0,25,0.4)';
+  ctx.beginPath(); ctx.ellipse(x+4, y+4, 14, 10, 0, 0, Math.PI*2); ctx.fill();
+  // Ствол
+  ctx.fillStyle = C.palmTrunk;
+  ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI*2); ctx.fill();
+  // Листья (6 радиальных)
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + sway;
+    const len = 14;
+    ctx.strokeStyle = i % 2 === 0 ? C.palmLeaf : C.palmLeafDark;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a)*len, y + Math.sin(a)*len);
+    ctx.stroke();
+  }
+  // Блик заката
+  ctx.fillStyle = 'rgba(255,209,102,0.25)';
+  ctx.beginPath(); ctx.arc(x-2, y-2, 2, 0, Math.PI*2); ctx.fill();
+}
+
+function drawCarObj(car, isPlayer) {
+  ctx.save();
+  ctx.translate(car.x, car.y);
+  ctx.rotate(car.angle);
+
+  if (car.isCop) {
+    ctx.fillStyle = C.copGlow;
+    ctx.beginPath(); ctx.arc(0, 0, car.radius*1.6, 0, Math.PI*2); ctx.fill();
+  }
+  if (isPlayer) {
+    ctx.fillStyle = C.playerGlow;
+    ctx.beginPath(); ctx.arc(0, 0, car.radius*1.5, 0, Math.PI*2); ctx.fill();
+  }
+
+  ctx.fillStyle = 'rgba(20,0,25,0.5)';
+  roundRect(ctx, -car.w/2+5, -car.h/2+5, car.w, car.h, 8); ctx.fill();
+
+  ctx.fillStyle = car.color;
+  roundRect(ctx, -car.w/2, -car.h/2, car.w, car.h, 8); ctx.fill();
+
+  if (car.isCop) {
+    const tt = performance.now()/200;
+    ctx.fillStyle = Math.sin(tt) > 0 ? '#ef4444' : C.cop;
+    ctx.fillRect(-car.w*0.1, -car.h*0.3, car.w*0.2, car.h*0.15);
+    ctx.fillStyle = Math.sin(tt) > 0 ? C.cop : '#ef4444';
+    ctx.fillRect(-car.w*0.1, car.h*0.15, car.w*0.2, car.h*0.15);
+  }
+
+  ctx.fillStyle = 'rgba(20,0,25,0.4)';
+  roundRect(ctx, car.w*0.12, -car.h*0.32, car.w*0.28, car.h*0.64, 4); ctx.fill();
+
+  ctx.fillStyle = C.target;
+  ctx.fillRect(car.w/2-3, -car.h*0.32, 3, 5);
+  ctx.fillRect(car.w/2-3, car.h*0.32-5, 3, 5);
+
+  ctx.restore();
+}
+
+function drawPlayer() {
+  ctx.fillStyle = C.playerGlow;
+  ctx.beginPath(); ctx.arc(player.x, player.y, player.radius*2.2, 0, Math.PI*2); ctx.fill();
+
+  ctx.fillStyle = C.player;
+  ctx.beginPath(); ctx.arc(player.x, player.y, player.radius, 0, Math.PI*2); ctx.fill();
+
+  // Тело смотрит по aimAngle (куда целимся)
+  ctx.fillStyle = C.bg;
+  const a = aimAngle;
+  ctx.beginPath();
+  ctx.moveTo(player.x + Math.cos(a)*player.radius*0.9, player.y + Math.sin(a)*player.radius*0.9);
+  ctx.arc(player.x, player.y, player.radius*0.5, a+Math.PI, a-Math.PI);
+  ctx.fill();
+
+  // Линия прицела (всегда видна, если прицел хоть раз был)
+  const ax = player.x + Math.cos(aimAngle)*160;
+  const ay = player.y + Math.sin(aimAngle)*160;
+  ctx.strokeStyle = 'rgba(255,209,102,0.6)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.moveTo(player.x + Math.cos(aimAngle)*20, player.y + Math.sin(aimAngle)*20);
+  ctx.lineTo(ax, ay);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Перекрестие на конце
+  ctx.strokeStyle = C.target;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(ax - 6, ay); ctx.lineTo(ax + 6, ay);
+  ctx.moveTo(ax, ay - 6); ctx.lineTo(ax, ay + 6);
+  ctx.stroke();
+  ctx.fillStyle = C.target;
+  ctx.beginPath(); ctx.arc(ax, ay, 2, 0, Math.PI*2); ctx.fill();
+}
+
+function drawHUD() {
+  // Здоровье
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  roundRect(ctx, 16, 16, 140, 6, 3); ctx.fill();
+  ctx.fillStyle = player.hp > 30 ? C.player : C.blood;
+  roundRect(ctx, 16, 16, 140*(player.hp/player.maxHp), 6, 3); ctx.fill();
+
+  if (player.armor > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    roundRect(ctx, 16, 26, 140, 4, 2); ctx.fill();
+    ctx.fillStyle = C.cop;
+    roundRect(ctx, 16, 26, 140*(player.armor/100), 4, 2); ctx.fill();
+  }
+
+  ctx.fillStyle = C.money;
+  ctx.font = 'bold 18px -apple-system,sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText('$' + player.money, 16, 36);
+
+  // Звёзды
+  for (let i = 0; i < 5; i++) {
+    const filled = wantedLevel > i;
+    drawStar(16 + i*22, 66, 9, filled ? C.target : 'rgba(255,255,255,0.15)');
+  }
+
+  // Миссия
+  const m = missions[activeMission];
+  if (m && !m.done) {
+    ctx.fillStyle = C.mission;
+    ctx.font = 'bold 13px -apple-system,sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('► ' + m.title, 16, H - 100);
+    ctx.fillStyle = C.hudDim;
+    ctx.font = '12px -apple-system,sans-serif';
+    ctx.fillText(m.desc, 16, H - 82);
+  }
+
+  drawMinimap();
+
+  // Кнопки
+  if (buttons.fire.visible) drawButton(buttons.fire, 'FIRE');
+  if (buttons.brake.visible) drawButton(buttons.brake, 'STOP');
+  if (buttons.exit.visible) drawButton(buttons.exit, player.inCar ? 'ВЫЙТИ' : 'СЕСТЬ');
+
+  // Стики
+  if (input.moveActive) drawStick(input.moveOrigin, input.moveVec, MOVE_STICK_R, MOVE_STICK_KNOB, 'rgba(255,110,199,0.7)');
+  if (input.aimActive) drawStick(input.aimOrigin, input.aimVec, AIM_STICK_R, AIM_STICK_KNOB, 'rgba(255,209,102,0.7)');
+}
+
+function drawStar(cx, cy, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI/2 + i*Math.PI/5;
+    const rr = i % 2 === 0 ? r : r*0.45;
+    const x = cx + Math.cos(ang)*rr, y = cy + Math.sin(ang)*rr;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath(); ctx.fill();
+}
+
+function nearCar() {
+  for (const car of cars) {
+    if (car.isPlayer) continue;
+    if (dist(player.x, player.y, car.x, car.y) < 90) return true;
+  }
+  return false;
+}
+
+function drawButton(b, label) {
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  // Стеклянный фон
+  ctx.fillStyle = 'rgba(255,110,199,0.15)';
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,110,199,0.6)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2); ctx.stroke();
+  ctx.fillStyle = C.hud;
+  ctx.font = 'bold 13px -apple-system,sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, b.x, b.y);
+  ctx.restore();
+}
+
+function drawStick(origin, vec, r, kr, color) {
+  ctx.save();
+  ctx.globalAlpha = 0.6;
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.beginPath(); ctx.arc(origin.x, origin.y, r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(origin.x, origin.y, r, 0, Math.PI*2); ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(origin.x + vec.x*r, origin.y + vec.y*r, kr, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawMinimap() {
+  const size = 100;
+  const mx = W - size - 16, my = 16;
+  const scale = size / Math.max(WORLD_W, WORLD_H);
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(26,10,30,0.8)';
+  roundRect(ctx, mx, my, size, size, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,110,199,0.4)';
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, mx, my, size, size, 12); ctx.stroke();
+
+  roundRect(ctx, mx, my, size, size, 12); ctx.clip();
+
+  ctx.strokeStyle = 'rgba(255,110,199,0.15)';
+  ctx.lineWidth = 1;
+  for (let c = 0; c <= WORLD_COLS; c++) {
+    const x = mx + (ROAD/2 + c*CELL)*scale;
+    ctx.beginPath(); ctx.moveTo(x, my); ctx.lineTo(x, my+size); ctx.stroke();
+  }
+  for (let r = 0; r <= WORLD_ROWS; r++) {
+    const y = my + (ROAD/2 + r*CELL)*scale;
+    ctx.beginPath(); ctx.moveTo(mx, y); ctx.lineTo(mx+size, y); ctx.stroke();
+  }
+
+  const m = missions[activeMission];
+  if (m && !m.done) {
+    ctx.fillStyle = C.mission;
+    ctx.beginPath(); ctx.arc(mx + m.x*scale, my + m.y*scale, 4, 0, Math.PI*2); ctx.fill();
+  }
+
+  for (const cop of copCars) {
+    ctx.fillStyle = C.cop;
+    ctx.beginPath(); ctx.arc(mx + cop.x*scale, my + cop.y*scale, 2.5, 0, Math.PI*2); ctx.fill();
+  }
+
+  ctx.fillStyle = C.player;
+  ctx.beginPath(); ctx.arc(mx + player.x*scale, my + player.y*scale, 3.5, 0, Math.PI*2); ctx.fill();
+
+  ctx.restore();
+}
+
+function drawDialogue() {
+  const d = dialogueQueue[dialogueIndex];
+  if (!d) return;
+  const boxH = 120, boxY = H - boxH - 20, boxX = 20, boxW = W - 40;
+
+  ctx.fillStyle = 'rgba(26,10,30,0.95)';
+  roundRect(ctx, boxX, boxY, boxW, boxH, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,110,199,0.4)';
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, boxX, boxY, boxW, boxH, 16); ctx.stroke();
+
+  ctx.fillStyle = C.neonPink;
+  ctx.font = 'bold 14px -apple-system,sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(d.speaker, boxX+20, boxY+16);
+
+  const visible = d.text.substring(0, Math.floor(dialogueTyping));
+  ctx.fillStyle = C.hud;
+  ctx.font = '16px -apple-system,sans-serif';
+  wrapText(visible, boxX+20, boxY+42, boxW-40, 24);
+
+  ctx.fillStyle = C.hudDim;
+  ctx.font = '12px -apple-system,sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('тап ▶', boxX+boxW-20, boxY+boxH-24);
+}
+
+function wrapText(text, x, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '', cy = y;
+  for (const w of words) {
+    const test = line + w + ' ';
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, x, cy);
+      line = w + ' '; cy += lineHeight;
+    } else line = test;
+  }
+  ctx.fillText(line, x, cy);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+
+// ============ ЦИКЛ ============
+let last = performance.now();
+function loop(now) {
+  let dt = (now - last)/1000;
+  last = now;
+  dt = Math.min(dt, 0.05);
+  update(dt);
+  layoutButtons();
+  render();
+  requestAnimationFrame(loop);
+}
+
+layoutButtons();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
